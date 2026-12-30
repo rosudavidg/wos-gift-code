@@ -2,7 +2,7 @@
 
 # wos-gift-code
 
-The crawler reads the Known Gift Codes section of wostools.net and submits each successful, nonempty observation to the State 3022 admin API. Firestore is the source of truth; the crawler logs to stdout and does not create a pull request. A missing section or empty result fails the run without changing active codes.
+The crawler uses Playwright Chromium to read the Known Gift Codes section of wostools.net and submits each successful, nonempty observation to the State 3022 admin API. Firestore is the source of truth; the crawler logs to stdout and does not create a pull request. A missing section or empty result fails the run without changing active codes.
 
 ## Deploy and migrate
 
@@ -31,3 +31,13 @@ The protected crawler endpoints track `pendingNewCodes` and `lastStatusSentAt`. 
 Run tests with `python3 -m unittest -v test_crawler`. The legacy JSON and log are ignored locally and remain available in Git history.
 
 Use `./push "Commit message"` to stage all non-ignored changes, commit them, and push. Review `git status` first; never commit credentials or local backups.
+
+## Local setup
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m playwright install chromium
+.venv/bin/python -m unittest -v test_crawler
+.venv/bin/python crawler.py
+```

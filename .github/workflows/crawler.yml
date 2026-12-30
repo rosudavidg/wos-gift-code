@@ -24,6 +24,12 @@ jobs:
         with:
           python-version: "3.x"
 
+      - name: Install crawler dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m playwright install --with-deps chromium
+
       - name: Crawl gift codes
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}

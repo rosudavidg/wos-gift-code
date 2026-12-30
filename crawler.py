@@ -4,9 +4,11 @@ from datetime import datetime, timezone
 from html.parser import HTMLParser
 from time import sleep
 from zoneinfo import ZoneInfo
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+from playwright.sync_api import sync_playwright
 
 
 URL = "https://wostools.net/gift-codes"
@@ -58,31 +60,43 @@ class GiftCodeParser(HTMLParser):
 			self.code_text.append(data)
 
 
-def get_gift_codes():
-	headers = {
-		"Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-		"Accept-Language": "en-US,en;q=0.9",
-		"User-Agent": (
-			"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-			"(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-		),
-	}
-
-	for attempt in range(1, MAX_ATTEMPTS + 1):
-		request = Request(URL, headers=headers)
+def fetch_gift_codes_html():
+	last_error = None
+	with sync_playwright() as playwright:
+		browser = playwright.chromium.launch(headless=True)
 		try:
-			with urlopen(request, timeout=30) as response:
-				page = response.read().decode("utf-8", errors="ignore")
-			break
-		except (HTTPError, URLError) as error:
-			if attempt == MAX_ATTEMPTS:
-				raise RuntimeError(
-					f"Could not fetch {URL} after {MAX_ATTEMPTS} attempts: {error}"
-				) from error
-			sleep(attempt * 2)
+			for attempt in range(1, MAX_ATTEMPTS + 1):
+				page = browser.new_page(
+					locale="en-US",
+					user_agent=(
+						"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+						"(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+					),
+				)
+				try:
+					response = page.goto(URL, wait_until="commit", timeout=60000)
+					page.wait_for_selector(".known-code-text", timeout=30000)
+					if response and response.status != 200:
+						raise RuntimeError(f"Gift code page returned HTTP {response.status}")
+					return page.content()
+				except (PlaywrightTimeoutError, RuntimeError) as error:
+					last_error = error
+				finally:
+					page.close()
+				if attempt < MAX_ATTEMPTS:
+					sleep(attempt * 2)
+		finally:
+			browser.close()
 
+	raise RuntimeError(
+		f"Could not fetch {URL} after {MAX_ATTEMPTS} attempts: {last_error}"
+	) from last_error
+
+
+def get_gift_codes():
+	page_content = fetch_gift_codes_html()
 	parser = GiftCodeParser()
-	parser.feed(page)
+	parser.feed(page_content)
 	if not parser.codes:
 		raise RuntimeError("No gift codes found in the expected section; refusing to update the database.")
 	return parser.codes

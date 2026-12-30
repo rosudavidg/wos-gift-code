@@ -18,7 +18,7 @@ class CrawlerTests(unittest.TestCase):
 		self.assertEqual(parser.codes, ['ABC123'])
 
 	def test_empty_source_does_not_update_database(self):
-		with patch('crawler.urlopen', return_value=io.BytesIO(b'<h2>Changed page</h2>')):
+		with patch('crawler.fetch_gift_codes_html', return_value='<h2>Changed page</h2>'):
 			with self.assertRaises(RuntimeError):
 				crawler.get_gift_codes()
 
