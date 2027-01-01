@@ -21,7 +21,8 @@ class CrawlerTests(unittest.TestCase):
 		self.assertEqual(parser.codes, ['ABC123'])
 
 	def test_empty_source_does_not_update_database(self):
-		with patch('crawler.fetch_gift_codes_html', return_value='<h2>Changed page</h2>'):
+		with patch('crawler.fetch_gift_codes_html', return_value='<h2>Changed page</h2>'), \
+			patch('crawler.fetch_fallback_gift_codes_html', return_value='<h2>Changed page</h2>'):
 			with self.assertRaises(RuntimeError):
 				crawler.get_gift_codes()
 
@@ -51,13 +52,14 @@ class CrawlerTests(unittest.TestCase):
 		browser = unittest.mock.Mock()
 		browser.new_page.return_value = page
 		with patch('crawler.sync_playwright') as playwright, patch('crawler.sleep'), \
+			patch('crawler.fetch_fallback_gift_codes_html', side_effect=RuntimeError('fallback unavailable')), \
 			patch('builtins.print') as log, patch('crawler.api_request') as api:
 			playwright.return_value.__enter__.return_value.chromium.launch.return_value = browser
-			with self.assertRaisesRegex(RuntimeError, 'after 5 attempts:.*status=403'):
+			with self.assertRaisesRegex(RuntimeError, 'after 1 attempts:.*status=403'):
 				crawler.main()
-		self.assertEqual(browser.new_page.call_count, crawler.MAX_ATTEMPTS)
-		self.assertEqual(page.close.call_count, crawler.MAX_ATTEMPTS)
-		self.assertEqual(log.call_count, crawler.MAX_ATTEMPTS + 1)
+		self.assertEqual(browser.new_page.call_count, 1)
+		self.assertEqual(page.close.call_count, 1)
+		self.assertEqual(log.call_count, 2)
 		browser.close.assert_called_once()
 		api.assert_not_called()
 
@@ -135,6 +137,13 @@ class CrawlerTests(unittest.TestCase):
 			result = crawler.api_request('/observations', {'codes': ['ABC']})
 		self.assertEqual(result, {'ok': True})
 		self.assertEqual(opener.open.call_count, 2)
+
+	def test_fallback_parser_extracts_active_item_list(self):
+		html = ('<script type="application/ld+json">'
+			'{"@type":"ItemList","itemListElement":['
+			'{"name":"Bye2026 — 1K Gems"},{"name":"JESSIE1230 — 100 Gems"}]}'
+			'</script>')
+		self.assertEqual(crawler.parse_fallback_gift_codes(html), ['Bye2026', 'JESSIE1230'])
 
 
 if __name__ == '__main__':

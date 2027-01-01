@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from time import sleep
@@ -12,6 +13,7 @@ from playwright.sync_api import sync_playwright
 
 
 URL = "https://wostools.net/gift-codes"
+FALLBACK_URL = "https://wostime.com/gift-codes/"
 MAX_ATTEMPTS = 5
 DISCORD_MAX_MESSAGE_LENGTH = 2000
 HEARTBEAT_INTERVAL_HOURS = 24
@@ -80,13 +82,13 @@ def fetch_gift_codes_html():
 				)
 				try:
 					response = page.goto(URL, wait_until="domcontentloaded", timeout=60000)
-					page.wait_for_timeout(3000)
-					page.wait_for_selector(".known-code-text", timeout=60000)
 					if response and response.status != 200:
 						raise RuntimeError(
 							f"Gift code page returned HTTP {response.status}; "
 							f"title={page.title()!r}; url={page.url!r}"
 						)
+					page.wait_for_timeout(3000)
+					page.wait_for_selector(".known-code-text", timeout=60000)
 					return page.content()
 				except (PlaywrightError, RuntimeError) as error:
 					try:
@@ -99,23 +101,83 @@ def fetch_gift_codes_html():
 					print(f"Gift code fetch attempt {attempt}/{MAX_ATTEMPTS} failed: {last_error}")
 				finally:
 					page.close()
+				if response is not None and response.status == 403:
+					break
 				if attempt < MAX_ATTEMPTS:
 					sleep(attempt * 2)
 		finally:
 			browser.close()
 
 	raise RuntimeError(
-		f"Could not fetch {URL} after {MAX_ATTEMPTS} attempts: {last_error}"
+		f"Could not fetch {URL} after {attempt} attempts: {last_error}"
 	) from last_error
 
 
+def fetch_fallback_gift_codes_html():
+	request = Request(
+		FALLBACK_URL,
+		headers={
+			"User-Agent": (
+				"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+				"(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+			),
+		},
+	)
+	with urlopen(request, timeout=30) as response:
+		if response.status != 200:
+			raise RuntimeError(f"Fallback gift-code page returned HTTP {response.status}.")
+		return response.read().decode("utf-8", errors="replace")
+
+
+def parse_fallback_gift_codes(page_content):
+	codes = []
+	for match in re.finditer(
+		r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
+		page_content,
+		flags=re.I | re.S,
+	):
+		try:
+			payload = json.loads(match.group(1))
+		except json.JSONDecodeError:
+			continue
+		if payload.get("@type") != "ItemList":
+			continue
+		for item in payload.get("itemListElement", []):
+			name = item.get("name", "")
+			code = name.split(" — ", 1)[0].strip()
+			if code and code not in codes:
+				codes.append(code)
+	return codes
+
+
 def get_gift_codes():
-	page_content = fetch_gift_codes_html()
-	parser = GiftCodeParser()
-	parser.feed(page_content)
-	if not parser.codes:
-		raise RuntimeError("No gift codes found in the expected section; refusing to update the database.")
-	return parser.codes
+	primary_error = None
+	try:
+		page_content = fetch_gift_codes_html()
+		parser = GiftCodeParser()
+		parser.feed(page_content)
+		if parser.codes:
+			return parser.codes
+		primary_error = RuntimeError("No gift codes found in the expected section.")
+	except RuntimeError as error:
+		primary_error = error
+
+	try:
+		page_content = fetch_fallback_gift_codes_html()
+		codes = parse_fallback_gift_codes(page_content)
+		if codes:
+			log_event(f"Primary source unavailable; retrieved codes from fallback {FALLBACK_URL}.")
+			return codes
+	except (HTTPError, URLError, TimeoutError, RuntimeError) as fallback_error:
+		raise RuntimeError(
+			f"Could not fetch gift codes from {URL} or {FALLBACK_URL}. "
+			f"Primary source: {primary_error}; Fallback source: {fallback_error}"
+		) from fallback_error
+
+	raise RuntimeError(
+		f"No gift codes found on either source; refusing to update the database. "
+		f"Primary source: {primary_error}"
+	)
 
 
 class RejectRedirects(HTTPRedirectHandler):
