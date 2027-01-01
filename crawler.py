@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
-from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
 
@@ -63,24 +63,38 @@ class GiftCodeParser(HTMLParser):
 def fetch_gift_codes_html():
 	last_error = None
 	with sync_playwright() as playwright:
-		browser = playwright.chromium.launch(headless=True)
+		browser = playwright.chromium.launch(
+			headless=True,
+			args=["--disable-blink-features=AutomationControlled"],
+		)
 		try:
 			for attempt in range(1, MAX_ATTEMPTS + 1):
 				page = browser.new_page(
 					locale="en-US",
+					ignore_https_errors=True,
 					user_agent=(
 						"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
 						"(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 					),
 				)
 				try:
-					response = page.goto(URL, wait_until="commit", timeout=60000)
-					page.wait_for_selector(".known-code-text", timeout=45000)
+					response = page.goto(URL, wait_until="domcontentloaded", timeout=60000)
+					page.wait_for_timeout(3000)
+					page.wait_for_selector(".known-code-text", timeout=60000)
 					if response and response.status != 200:
-						raise RuntimeError(f"Gift code page returned HTTP {response.status}")
+						raise RuntimeError(
+							f"Gift code page returned HTTP {response.status}; "
+							f"title={page.title()!r}; url={page.url!r}"
+						)
 					return page.content()
-				except (PlaywrightTimeoutError, RuntimeError) as error:
-					last_error = error
+				except (PlaywrightTimeoutError, PlaywrightError, RuntimeError) as error:
+					try:
+						last_error = RuntimeError(
+							f"{type(error).__name__}: {error}; title={page.title()!r}; "
+							f"url={page.url!r}; status={page.response.status if getattr(page, 'response', None) else 'unknown'}"
+						)
+					except Exception:
+						last_error = error
 				finally:
 					page.close()
 				if attempt < MAX_ATTEMPTS:
