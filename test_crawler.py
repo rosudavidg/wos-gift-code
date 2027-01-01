@@ -3,6 +3,7 @@ import json
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
+from urllib import error as urllib_error
 
 import crawler
 import migrate_gift_codes
@@ -67,6 +68,22 @@ class CrawlerTests(unittest.TestCase):
 			patch('migrate_gift_codes.api_request', return_value={'codes': [{}]}) as api:
 			migrate_gift_codes.main()
 		api.assert_called_once_with('/initialize', {'codes': ['OLD'], 'lastStatusSentAt': legacy['last_status_sent_at']})
+
+	def test_api_request_retries_transient_http_error(self):
+		error = urllib_error.HTTPError(
+			"https://example.com/gift-codes/observations", 503, "Unavailable", {},
+			io.BytesIO(b"temporary"),
+		)
+		response = io.StringIO('{"ok": true}')
+		opener = unittest.mock.Mock()
+		opener.open.side_effect = [error, response]
+		with patch.dict('os.environ', {
+			'GIFT_CODE_API_URL': 'https://example.com',
+			'GIFT_CODE_API_KEY': 'test-key',
+		}), patch('crawler.build_opener', return_value=opener), patch('crawler.sleep'):
+			result = crawler.api_request('/observations', {'codes': ['ABC']})
+		self.assertEqual(result, {'ok': True})
+		self.assertEqual(opener.open.call_count, 2)
 
 
 if __name__ == '__main__':

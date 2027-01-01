@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from html.parser import HTMLParser
 from time import sleep
 from zoneinfo import ZoneInfo
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -12,7 +12,7 @@ from playwright.sync_api import sync_playwright
 
 
 URL = "https://wostools.net/gift-codes"
-MAX_ATTEMPTS = 3
+MAX_ATTEMPTS = 5
 DISCORD_MAX_MESSAGE_LENGTH = 2000
 HEARTBEAT_INTERVAL_HOURS = 24
 
@@ -75,7 +75,7 @@ def fetch_gift_codes_html():
 				)
 				try:
 					response = page.goto(URL, wait_until="commit", timeout=60000)
-					page.wait_for_selector(".known-code-text", timeout=30000)
+					page.wait_for_selector(".known-code-text", timeout=45000)
 					if response and response.status != 200:
 						raise RuntimeError(f"Gift code page returned HTTP {response.status}")
 					return page.content()
@@ -122,11 +122,24 @@ def api_request(path, data):
 		headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
 		method="POST",
 	)
-	try:
-		with build_opener(RejectRedirects()).open(request, timeout=90) as response:
-			return json.load(response)
-	except HTTPError as error:
-		raise RuntimeError(f"Gift code API request failed with HTTP {error.code}: {error.read().decode('utf-8', errors='replace')}") from error
+	last_error = None
+	opener = build_opener(RejectRedirects())
+	for attempt in range(1, MAX_ATTEMPTS + 1):
+		try:
+			with opener.open(request, timeout=90) as response:
+				return json.load(response)
+		except HTTPError as error:
+			body = error.read().decode("utf-8", errors="replace")
+			last_error = RuntimeError(f"Gift code API request failed with HTTP {error.code}: {body}")
+			if error.code not in {408, 429, 500, 502, 503, 504} or attempt == MAX_ATTEMPTS:
+				raise last_error from error
+		except (URLError, TimeoutError) as error:
+			last_error = error
+			if attempt == MAX_ATTEMPTS:
+				raise RuntimeError(f"Gift code API request failed after {MAX_ATTEMPTS} attempts: {error}") from error
+		if attempt < MAX_ATTEMPTS:
+			sleep(attempt * 2)
+	raise RuntimeError(f"Gift code API request failed after {MAX_ATTEMPTS} attempts: {last_error}")
 
 
 def log_event(message, event_time=None):
