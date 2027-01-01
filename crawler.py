@@ -69,6 +69,7 @@ def fetch_gift_codes_html():
 		)
 		try:
 			for attempt in range(1, MAX_ATTEMPTS + 1):
+				response = None
 				page = browser.new_page(
 					locale="en-US",
 					ignore_https_errors=True,
@@ -87,14 +88,15 @@ def fetch_gift_codes_html():
 							f"title={page.title()!r}; url={page.url!r}"
 						)
 					return page.content()
-				except (PlaywrightTimeoutError, PlaywrightError, RuntimeError) as error:
+				except (PlaywrightError, RuntimeError) as error:
 					try:
 						last_error = RuntimeError(
 							f"{type(error).__name__}: {error}; title={page.title()!r}; "
-							f"url={page.url!r}; status={page.response.status if getattr(page, 'response', None) else 'unknown'}"
+							f"url={page.url!r}; status={response.status if response is not None else 'unknown'}"
 						)
 					except Exception:
 						last_error = error
+					print(f"Gift code fetch attempt {attempt}/{MAX_ATTEMPTS} failed: {last_error}")
 				finally:
 					page.close()
 				if attempt < MAX_ATTEMPTS:

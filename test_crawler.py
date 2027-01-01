@@ -5,6 +5,8 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 from urllib import error as urllib_error
 
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
 import crawler
 import migrate_gift_codes
 
@@ -22,6 +24,55 @@ class CrawlerTests(unittest.TestCase):
 		with patch('crawler.fetch_gift_codes_html', return_value='<h2>Changed page</h2>'):
 			with self.assertRaises(RuntimeError):
 				crawler.get_gift_codes()
+
+	def test_fetch_retries_browser_timeout_and_returns_content(self):
+		first_page = unittest.mock.Mock()
+		first_page.goto.return_value.status = 200
+		first_page.wait_for_selector.side_effect = PlaywrightTimeoutError('timeout')
+		second_page = unittest.mock.Mock()
+		second_page.goto.return_value.status = 200
+		second_page.content.return_value = '<span class="known-code-text">ABC</span>'
+		browser = unittest.mock.Mock()
+		browser.new_page.side_effect = [first_page, second_page]
+		with patch('crawler.sync_playwright') as playwright, patch('crawler.sleep') as sleep:
+			playwright.return_value.__enter__.return_value.chromium.launch.return_value = browser
+			self.assertEqual(crawler.fetch_gift_codes_html(), second_page.content.return_value)
+		sleep.assert_called_once_with(2)
+		first_page.close.assert_called_once()
+		second_page.close.assert_called_once()
+		browser.close.assert_called_once()
+
+	def test_fetch_reports_status_after_retries_exhausted(self):
+		page = unittest.mock.Mock()
+		page.goto.return_value.status = 403
+		page.wait_for_selector.side_effect = PlaywrightTimeoutError('timeout')
+		page.title.return_value = 'Access denied'
+		page.url = 'https://example.com/'
+		browser = unittest.mock.Mock()
+		browser.new_page.return_value = page
+		with patch('crawler.sync_playwright') as playwright, patch('crawler.sleep'), \
+			patch('builtins.print') as log, patch('crawler.api_request') as api:
+			playwright.return_value.__enter__.return_value.chromium.launch.return_value = browser
+			with self.assertRaisesRegex(RuntimeError, 'after 5 attempts:.*status=403'):
+				crawler.main()
+		self.assertEqual(browser.new_page.call_count, crawler.MAX_ATTEMPTS)
+		self.assertEqual(page.close.call_count, crawler.MAX_ATTEMPTS)
+		self.assertEqual(log.call_count, crawler.MAX_ATTEMPTS + 1)
+		browser.close.assert_called_once()
+		api.assert_not_called()
+
+	def test_fetch_reports_unknown_status_when_navigation_fails(self):
+		page = unittest.mock.Mock()
+		page.goto.side_effect = crawler.PlaywrightError('navigation failed')
+		page.title.return_value = 'Error'
+		page.url = 'about:blank'
+		browser = unittest.mock.Mock()
+		browser.new_page.return_value = page
+		with patch('crawler.sync_playwright') as playwright, patch('crawler.sleep'), \
+			patch('builtins.print'):
+			playwright.return_value.__enter__.return_value.chromium.launch.return_value = browser
+			with self.assertRaisesRegex(RuntimeError, 'status=unknown'):
+				crawler.fetch_gift_codes_html()
 
 	def test_discord_success_acknowledges_only_sent_codes(self):
 		now = datetime.now(timezone.utc)
